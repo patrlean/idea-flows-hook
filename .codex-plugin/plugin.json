@@ -1,0 +1,17 @@
+{
+  "name": "idea-flows",
+  "version": "0.3.1",
+  "description": "Track the progress of explicitly enrolled Codex projects, locally or through your own webhook.",
+  "repository": "https://github.com/patrlean/idea-flows-hook",
+  "license": "MIT",
+  "hooks": "./hooks/hooks.json",
+  "interface": {
+    "displayName": "Idea Flows",
+    "shortDescription": "Track ideas from Codex chats"
+  },
+  "extensions": {
+    "com.openai": {
+      "onboardingSkill": "./skills/setup/SKILL.md"
+    }
+  }
+}
