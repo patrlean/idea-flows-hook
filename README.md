@@ -4,7 +4,9 @@ Keep progress connected to your chats, with less to carry between tasks.
 
 [简体中文](README.zh-CN.md) · [Tests](https://github.com/patrlean/idea-flows-hook/actions/workflows/test.yml) · MIT
 
-## Why it exists
+<a id="why-it-exists"></a>
+
+## Motivation
 
 AI makes it easy to work on several things at once: fixing a bug, building a page, refactoring a backend, or exploring an idea that just appeared. Attention moves between windows and conversations, and finding your place again can feel disorienting and stressful.
 
