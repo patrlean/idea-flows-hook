@@ -20,6 +20,8 @@ Idea Flows 的重点是**不需要用户手动维护项目状态**。接入后�
 
 ## 接入一次，之后正常对话
 
+如果要同时安装 Hook 和创建自己的私有 ChatGPT 站点，从 [Idea Flows Site 安装指南](https://github.com/patrlean/idea-flows-site/blob/codex/single-link-setup/docs/SETUP.md) 开始。
+
 1. 安装插件，登记要跟踪的目录，并在 Codex `/hooks` 中审阅和信任命令。
 2. 若要同步到网站，配置一次自己的 webhook 和认证；可以使用 [Idea Flows Site](https://github.com/patrlean/idea-flows-site) 创建自己的看板。
 3. 继续在已启用的目录中正常对话和工作。Agent 自动记录进展，Stop hook 保存并发送更新。

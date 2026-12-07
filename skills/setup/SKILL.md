@@ -7,7 +7,7 @@ Locate this plugin's `scripts/idea_flows.py` relative to this skill, two directo
 
 1. Run `python3 <script> init` to create an empty configuration without replacing existing settings. Read the printed config path.
 2. Use only project directories the user explicitly selected. If none were specified, ask which directory to track; never scan or enroll all chats. Run `python3 <script> enroll --id <stable-id> --name <name> --cwd <absolute-directory>` for each selected directory.
-3. Default to local recording. Configure a webhook only when requested, using README.md and `examples/config.example.json`. Store credential environment variable names in config, never their values. Never copy prompts, auth files, or personal project configs into this repository.
+3. Default to local recording. For a requested private ChatGPT Site, use the [Idea Flows Site setup guide](https://github.com/patrlean/idea-flows-site/blob/codex/single-link-setup/docs/SETUP.md). For another webhook, use README.md and `examples/config.example.json`. Keep credentials out of the normal config and never copy prompts, credentials, or personal project configs into this repository.
 4. Explain that the user must review and trust the hook in Codex's `/hooks` UI; do not modify trust records. Plugin hooks are bundled: do not also install a second set of global hooks. Native hook activation must be verified in a subsequent enrolled chat, not claimed from a direct script test.
 5. Report config location and enrolled projects. The current agent creates the summary; no extra model API key is needed. Missing records can trigger one Stop continuation and use additional Codex capacity; setting `require_record` to false disables that continuation.
 

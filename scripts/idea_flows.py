@@ -3,10 +3,13 @@
 import argparse
 from contextlib import contextmanager
 import datetime as dt
+import getpass
 import hashlib
+from itertools import islice
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import sqlite3
 import subprocess
@@ -23,14 +26,17 @@ def now():
     return dt.datetime.now(dt.timezone.utc).isoformat()
 
 
-def private_write(path, value):
+def private_write(path, value, *, exclusive=False):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd, temporary = tempfile.mkstemp(dir=str(path.parent), prefix='.idea-')
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as stream:
             json.dump(value, stream, ensure_ascii=False, indent=2)
             stream.write('\n')
-        os.replace(temporary, path)
+        if exclusive:
+            os.link(temporary, path)
+        else:
+            os.replace(temporary, path)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
@@ -62,10 +68,66 @@ def check_url(url):
     return url
 
 
+def site_origin(value):
+    if not isinstance(value, str):
+        raise ValueError('Expected a ChatGPT Site origin')
+    parsed = urllib.parse.urlsplit(value)
+    if (parsed.scheme != 'https' or not re.fullmatch(r'(?:[a-z0-9-]+\.)+chatgpt\.site', parsed.netloc)
+            or parsed.path not in ('', '/') or parsed.query or parsed.fragment):
+        raise ValueError('Expected an HTTPS origin on chatgpt.site, without a path or credentials')
+    return f'https://{parsed.netloc}'
+
+
+def site_headers(connection):
+    secret = connection.get('syncSecret')
+    bearer = connection.get('siteBearer')
+    if any(not isinstance(value, str) or not re.fullmatch(r'[!-~]+', value) for value in (secret, bearer)):
+        raise ValueError('Two non-empty Site credentials are required')
+    return {'X-Idea-Sync-Key': secret, 'OAI-Sites-Authorization': 'Bearer ' + bearer}
+
+
 class Tracker:
     def __init__(self, config_path, data_dir):
         self.config_path, self.data = Path(config_path).resolve(), Path(data_dir).resolve()
         self.config = json.loads(self.config_path.read_text(encoding='utf-8')) if self.config_path.exists() else {}
+        self.site_config_path = self.config_path.with_name(self.config_path.name + '.site-auth.json')
+
+    def site_connection(self):
+        if self.site_config_path.is_symlink():
+            raise ValueError('The Idea Flows Site credential file must not be a symlink')
+        try:
+            with self.site_config_path.open(encoding='utf-8') as stream:
+                if os.name != 'nt' and os.fstat(stream.fileno()).st_mode & 0o077:
+                    raise ValueError('The Idea Flows Site credential file must be private')
+                return json.load(stream)
+        except FileNotFoundError:
+            return None
+
+    def connect_site(self, details):
+        if not isinstance(details, dict):
+            raise ValueError('Expected a Site connection object')
+        origin = site_origin(details.get('siteUrl'))
+        headers = site_headers(details)
+        if self.config.get('webhook', {}).get('url'):
+            raise ValueError('A custom webhook is already configured; preserve it or explicitly remove it first')
+        previous = self.site_connection()
+        if previous and previous['siteUrl'] != origin:
+            raise ValueError('This Hook is already connected to another Site')
+        request = urllib.request.Request(origin + '/api/ideas', headers=headers)
+        with urllib.request.build_opener(NoRedirect()).open(request, timeout=10) as response:
+            board = json.load(response)
+            if not isinstance(board, dict) or not isinstance(board.get('ideas'), list):
+                raise ValueError('The Site did not return an Idea Flows board')
+        try:
+            private_write(self.site_config_path, {
+                'siteUrl': origin,
+                'syncSecret': details['syncSecret'],
+                'siteBearer': details['siteBearer'],
+                'connectedAt': previous['connectedAt'] if previous else now(),
+            }, exclusive=previous is None)
+        except FileExistsError:
+            raise ValueError('The Site connection changed during setup; rerun connect-site to recheck it') from None
+        return origin
 
     @contextmanager
     def db(self):
@@ -150,20 +212,33 @@ class Tracker:
             db.execute('UPDATE contexts SET payload=? WHERE id=?', (json.dumps(context), key))
         return payload
 
+    def pending_events(self, db, site):
+        rows = db.execute('SELECT id,payload FROM events WHERE delivered=0 ORDER BY rowid')
+        if site is None:
+            return rows
+        # A new Site receives future progress. Earlier records stay local.
+        return (row for row in rows if json.loads(row[1])['observedAt'] >= site['connectedAt'])
+
     def flush(self):
         endpoint = self.config.get('webhook', {})
-        if not endpoint.get('url'):
-            return 0
-        url = check_url(endpoint['url'])
+        site = None
         headers = {'Content-Type': 'application/json'}
-        for header, variable in endpoint.get('headers_env', {}).items():
-            value = os.environ.get(variable)
-            if not value:
-                raise ValueError('A configured webhook credential environment variable is missing')
-            headers[header] = value
+        if endpoint.get('url'):
+            url = check_url(endpoint['url'])
+            for header, variable in endpoint.get('headers_env', {}).items():
+                value = os.environ.get(variable)
+                if not value:
+                    raise ValueError('A configured webhook credential environment variable is missing')
+                headers[header] = value
+        else:
+            site = self.site_connection()
+            if site is None:
+                return 0
+            url = site_origin(site['siteUrl']) + '/api/sync'
+            headers.update(site_headers(site))
         count = 0
         with self.db() as db:
-            rows = db.execute('SELECT id,payload FROM events WHERE delivered=0 ORDER BY rowid LIMIT 3').fetchall()
+            rows = list(islice(self.pending_events(db, site), 3))
         for key, payload in rows:
             request = urllib.request.Request(url, data=payload.encode(), headers=headers, method='POST')
             with urllib.request.build_opener(NoRedirect()).open(request, timeout=10) as response:
@@ -226,6 +301,7 @@ def parser():
     enroll.add_argument('--cwd', default=os.getcwd())
     sub.add_parser('status')
     sub.add_parser('flush')
+    sub.add_parser('connect-site', help='Connect a private ChatGPT Site using one JSON object from stdin')
     sub.add_parser('hook')
     r = sub.add_parser('record')
     for field in ('session', 'turn', 'progress'):
@@ -260,13 +336,27 @@ def main():
         elif args.command == 'record':
             tracker.record(args)
             print('Progress staged for this turn.')
+        elif args.command == 'connect-site':
+            raw = (getpass.getpass('Ready for Site connection JSON on stdin (input hidden).\n')
+                   if sys.stdin.isatty() else sys.stdin.readline())
+            try:
+                details = json.loads(raw)
+            except ValueError:
+                raise ValueError('Expected one line of Site connection JSON') from None
+            origin = tracker.connect_site(details)
+            print(f'Connected to {origin}. New progress will sync.')
         elif args.command == 'flush':
             print('Delivered events: ' + str(tracker.flush()))
         elif args.command == 'status':
+            webhook = bool(tracker.config.get('webhook', {}).get('url'))
+            site = None if webhook else tracker.site_connection()
             with tracker.db() as db:
                 projects = [json.loads(row[0]) for row in db.execute('SELECT payload FROM projects ORDER BY id')]
-                pending = db.execute('SELECT COUNT(*) FROM events WHERE delivered=0').fetchone()[0]
-            print(json.dumps({'projects': projects, 'storedEventsNotDelivered': pending, 'webhookConfigured': bool(tracker.config.get('webhook', {}).get('url'))}, indent=2, ensure_ascii=False))
+                pending = (db.execute('SELECT COUNT(*) FROM events WHERE delivered=0').fetchone()[0]
+                           if site is None else sum(1 for _ in tracker.pending_events(db, site)))
+            print(json.dumps({'projects': projects, 'storedEventsNotDelivered': pending,
+                              'webhookConfigured': webhook or site is not None,
+                              'siteUrl': site['siteUrl'] if site else None}, indent=2, ensure_ascii=False))
         return 0
     except Exception as error:
         if args.command == 'hook':

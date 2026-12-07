@@ -16,6 +16,8 @@ Idea Flows removes **manual project status maintenance**. Discuss ideas, researc
 
 ## Set up once, then work normally
 
+For a new private ChatGPT Site and the Codex Hook together, start with the [Idea Flows Site setup guide](https://github.com/patrlean/idea-flows-site/blob/codex/single-link-setup/docs/SETUP.md).
+
 1. Install the plugin, enroll the directories you want to track, and review/trust its commands in Codex `/hooks`.
 2. For a hosted board, configure your own webhook and authentication once. [Idea Flows Site](https://github.com/patrlean/idea-flows-site) can create your board.
 3. Continue chatting and working in those directories. The agent records grounded progress; the Stop hook saves and delivers the updates automatically.

@@ -1,6 +1,7 @@
 import concurrent.futures
 import contextlib
 import http.server
+import io
 import importlib.util
 import json
 import os
@@ -12,7 +13,7 @@ import sys
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/idea_flows.py'
 spec = importlib.util.spec_from_file_location('idea_flows', SCRIPT)
@@ -216,6 +217,57 @@ class Tests(unittest.TestCase):
             self.assertEqual(len(received), 1)
         with self.t.db() as db:
             self.assertEqual(db.execute('SELECT delivered FROM events').fetchone()[0], 0)
+
+    def test_connected_site_survives_restart_and_only_sends_new_events(self):
+        self.t.hook(self.event(turn='before'))
+        self.record(turn='before')
+        self.t.hook(self.event('Stop', turn='before'))
+        details = {'siteUrl': 'https://board.example.chatgpt.site/',
+                   'syncSecret': 'test-site-secret', 'siteBearer': 'test-site-bearer'}
+        opener = Mock()
+        acknowledgment = io.BytesIO(b'{}')
+        acknowledgment.status = 200
+        opener.open.side_effect = [io.BytesIO(b'{"ideas":[]}'), acknowledgment]
+        with patch.object(m.urllib.request, 'build_opener', return_value=opener):
+            self.assertEqual(self.t.connect_site(details), 'https://board.example.chatgpt.site')
+            self.assertNotIn(details['syncSecret'], self.config.read_text())
+            if os.name != 'nt':
+                self.assertEqual(self.t.site_config_path.stat().st_mode & 0o777, 0o600)
+            restarted = m.Tracker(self.config, self.data)
+            restarted.hook(self.event(turn='after'))
+            self.t = restarted
+            self.record(turn='after')
+            self.assertEqual(restarted.hook(self.event('Stop', turn='after')), {})
+            self.assertEqual(restarted.flush(), 0)
+        verify, publish = [call.args[0] for call in opener.open.call_args_list]
+        self.assertEqual(verify.full_url, 'https://board.example.chatgpt.site/api/ideas')
+        self.assertEqual(publish.full_url, 'https://board.example.chatgpt.site/api/sync')
+        self.assertEqual(publish.get_header('Oai-sites-authorization'), 'Bearer test-site-bearer')
+        self.assertEqual(json.loads(publish.data)['eventId'], m.event_key('session', 'after'))
+        self.assertNotIn(details['siteBearer'], json.dumps(self.rows('events')))
+
+    def test_site_setup_leaves_existing_connection_and_custom_webhook_intact(self):
+        details = {'siteUrl': 'https://board.example.chatgpt.site',
+                   'syncSecret': 'test-key', 'siteBearer': 'test-bearer'}
+        self.t.config['webhook'] = {'url': 'https://example.test/sync'}
+        with self.assertRaisesRegex(ValueError, 'custom webhook'):
+            self.t.connect_site(details)
+        self.assertFalse(self.t.site_config_path.exists())
+        self.t.config.pop('webhook')
+        with self.assertRaisesRegex(ValueError, 'HTTPS origin'):
+            self.t.connect_site(dict(details, siteUrl='https://chatgpt.site.example.test'))
+        opener = Mock()
+        opener.open.side_effect = [io.BytesIO(b'{"ideas":[]}'), io.BytesIO(b'{"ideas":[]}'), OSError()]
+        with patch.object(m.urllib.request, 'build_opener', return_value=opener):
+            self.t.connect_site(details)
+            before = self.t.site_connection()['connectedAt']
+            self.t.connect_site(dict(details, syncSecret='rotated-key'))
+            self.assertEqual(self.t.site_connection()['connectedAt'], before)
+            with self.assertRaises(OSError):
+                self.t.connect_site(dict(details, syncSecret='failed-key'))
+            with self.assertRaisesRegex(ValueError, 'another Site'):
+                self.t.connect_site(dict(details, siteUrl='https://other.chatgpt.site'))
+        self.assertEqual(self.t.site_connection()['syncSecret'], 'rotated-key')
 
     def test_unsafe_webhook_urls_rejected(self):
         for url in ('http://example.com', 'https://user:pass@example.com', 'https://example.com/#secret'):
